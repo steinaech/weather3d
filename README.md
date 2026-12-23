@@ -14,7 +14,9 @@ so it has no compile-time dependency on either.
 
 ## Setup
 
-1. Copy `addons/weather_3d` into your project and enable **Weather3D** in
+1. Put this repository in your project's `addons/weather_3d/` folder, either as a git
+   submodule (`git submodule add https://github.com/steinaech/weather3d.git addons/weather_3d`)
+   or by cloning or copying it there. Then enable **Weather3D** in
    Project Settings > Plugins. Enabling it adds the `weather_wetness` and `weather_rain`
    shader globals.
 2. Add a **Weather3D** node to your scene. It adds its rain nodes as children

@@ -1,0 +1,515 @@
+@tool
+@icon("res://addons/weather_3d/icons/weather_3d.svg")
+class_name Weather3D
+extends Node3D
+
+## Weather for a 3D scene: clouds, sunlight, fog and wind on a Sky3D sky, rain that falls
+## around the camera and stops under roofs, and a world that gets wet and dries again.
+##
+## Add a Weather3D node next to your Sky3D (and Terrain3D) and point Sky Path and Terrain
+## Path at them. It adds its rain nodes as children the first time (restyle them in the
+## inspector). Pick the starting weather in Preset and list the presets the forecast may
+## move between. It drives these Sky3D settings, so set them through presets rather than on
+## the sky: cumulus and cirrus coverage, wind speed and direction (absolute), and sun energy,
+## sun shadow opacity, cloud intensity and fog density (scaled from the values on the sky).
+##
+## Wetness lowers the roughness and darkens the colour of the Wet Materials and of every
+## Terrain3D texture. It runs in game; in the editor only while Editor Preview is on, and
+## the sky, materials and terrain are put back before every save.
+
+## A new weather started moving in.
+signal weather_changed(preset: WeatherPreset)
+## Rain strength changed (0 dry to 1 heaviest).
+signal rain_changed(intensity: float)
+## The world got wetter or drier (0 dry to 1 soaked).
+signal wetness_changed(wetness: float)
+## Wind changed: speed in m/s and where it comes from (radians, 0 north, Sky3D's convention).
+signal wind_changed(speed: float, direction: float)
+
+const TERRAIN_CLASS := &"Terrain3D"
+## Global shader parameters set when they exist (the plugin adds them to Project Settings),
+## for custom shaders that want to react to the weather.
+const WETNESS_GLOBAL := &"weather_wetness"
+const RAIN_GLOBAL := &"weather_rain"
+const SHADER_GLOBALS_PREFIX := "shader_globals/"
+## Sky3D and SkyDome properties driven by the weather.
+const SKY_DOME := &"sky"
+const SKY_SUN_ENERGY := &"sun_energy"
+const SKY_SHADOW_OPACITY := &"sun_shadow_opacity"
+const SKY_CLOUD_INTENSITY := &"cloud_intensity"
+const SKY_WIND_SPEED := &"wind_speed"
+const SKY_WIND_DIRECTION := &"wind_direction"
+const DOME_CUMULUS := &"cumulus_coverage"
+const DOME_CIRRUS := &"cirrus_coverage"
+const DOME_FOG := &"fog_density"
+const SKY_PROPERTIES: Array[StringName] = [SKY_SUN_ENERGY, SKY_SHADOW_OPACITY, SKY_CLOUD_INTENSITY, SKY_WIND_SPEED, SKY_WIND_DIRECTION]
+const DOME_PROPERTIES: Array[StringName] = [DOME_CUMULUS, DOME_CIRRUS, DOME_FOG]
+## Rain below this does not wet anything.
+const WETTING_RAIN := 0.02
+## Smallest change worth a signal.
+const SIGNAL_STEP := 0.01
+## A camera moving faster than this jumped; its speed is not used for leading the rain.
+const MAX_FOLLOW_SPEED := 150.0
+## Spread of drop speeds around the falling speed.
+const DROP_SPEED_VARIATION := 0.1
+const SILENT_DB := -80.0
+
+## Turns all weather effects on or off.
+@export var weather_enabled := true:
+	set(value):
+		weather_enabled = value
+		_refresh_running()
+
+@export_group("Weather")
+## The weather to move to. In the editor this is the starting weather; change it in game (or
+## call set_weather) to bring in other weather.
+@export var preset: WeatherPreset:
+	set(value):
+		preset = value
+		if is_node_ready() and value:
+			set_weather(value)
+## Seconds one weather takes to turn into the next.
+@export_range(0.0, 600.0, 0.5, "or_greater", "suffix:s") var transition_time := 30.0
+## The weather right now (blended while changing).
+@export_custom(PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_READ_ONLY)
+var current_weather := "":
+	get:
+		return _current.display_name
+@export_custom(PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_READ_ONLY)
+var rain_intensity := 0.0:
+	get:
+		return _current.rain
+@export_custom(PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_READ_ONLY)
+var wetness := 0.0:
+	get:
+		return _wetness
+
+@export_group("Forecast")
+## Moves to another preset from Forecast when the current weather has lasted its time.
+@export var auto_forecast := true
+## Presets the forecast picks from, weighted by each preset's Chance.
+@export var forecast: Array[WeatherPreset] = []
+## Seed for the forecast, so a run's weather can be replayed. See reseed().
+@export var random_seed := 0:
+	set(value):
+		random_seed = value
+		_random.seed = value
+
+@export_group("Links")
+## The Sky3D node whose clouds, light, fog and wind follow the weather. Optional.
+@export_node_path("WorldEnvironment") var sky_path: NodePath
+## The Terrain3D node whose textures get wet. Optional.
+@export_node_path("Node3D") var terrain_path: NodePath
+## Rain falls around this node. Empty: the active camera (the editor camera when previewing).
+@export_node_path("Node3D") var follow_path: NodePath
+
+@export_group("Rain")
+## Width of the square of rain around the camera.
+@export_range(10.0, 200.0, 1.0, "suffix:m") var rain_area := 60.0:
+	set(value):
+		rain_area = value
+		_configure_rain()
+## Height above the camera rain starts falling from.
+@export_range(5.0, 60.0, 0.5, "suffix:m") var rain_height := 18.0:
+	set(value):
+		rain_height = value
+		_configure_rain()
+@export_range(1.0, 40.0, 0.5, "suffix:m/s") var drop_speed := 16.0:
+	set(value):
+		drop_speed = value
+		_configure_rain()
+## How far the wind slants falling rain: drift speed per m/s of wind.
+@export_range(0.0, 2.0, 0.01) var wind_slant := 0.5
+## Rain is dropped this many seconds ahead of a moving camera, so a fast car drives into
+## the rain instead of out of it.
+@export_range(0.0, 2.0, 0.05, "suffix:s") var lead_time := 0.5
+## Looping rain sound, played louder the harder it rains. Optional.
+@export var rain_sound: AudioStream:
+	set(value):
+		rain_sound = value
+		if _sound:
+			_sound.stream = value
+## Rain sound volume at the heaviest rain.
+@export_range(-60.0, 12.0, 0.5, "suffix:dB") var rain_volume_db := -6.0
+
+@export_group("Wetness")
+## Seconds of the heaviest rain to soak a dry world. Lighter rain takes longer.
+@export_range(1.0, 600.0, 1.0, "or_greater", "suffix:s") var wetting_time := 40.0
+## Seconds for a soaked world to dry once the rain stops.
+@export_range(1.0, 1800.0, 1.0, "or_greater", "suffix:s") var drying_time := 120.0
+## Materials that shine and darken when wet, such as roads and pavements.
+@export var wet_materials: Array[WeatherWetMaterial] = []
+## Change to every Terrain3D texture's Roughness when soaked (Terrain3D's offset, -1 to 1).
+@export_range(-1.0, 0.0, 0.01) var terrain_wet_roughness := -0.4
+## How much darker Terrain3D textures get when soaked.
+@export_range(0.0, 1.0, 0.01) var terrain_wet_darkening := 0.25
+
+@export_group("Updates")
+## Seconds between pushes to the sky, materials and terrain. Each sky update re-renders the
+## sky's lighting; rain and wetness themselves run every frame.
+@export_range(0.016, 2.0, 0.005, "suffix:s") var update_interval := 0.1
+
+@export_group("Editor")
+## Runs the weather in the editor so you can see it. Everything it changes on the sky,
+## materials and terrain is put back before saving.
+@export var editor_preview := false:
+	set(value):
+		editor_preview = value
+		_refresh_running()
+
+var _current := WeatherPreset.new()
+var _from := WeatherPreset.new()
+var _target: WeatherPreset
+var _transition := 1.0
+var _transition_length := 0.0
+var _time_left := 0.0
+var _wetness := 0.0
+var _random := RandomNumberGenerator.new()
+var _update_timer := 0.0
+var _follow_last := Vector3.ZERO
+var _follow_known := false
+var _rain: GPUParticles3D
+var _splashes: GPUParticles3D
+var _collision: GPUParticlesCollisionHeightField3D
+var _sound: AudioStreamPlayer
+## Values the weather overrides, as they were before it touched them, so they can go back.
+var _captured := false
+var _sky_dry: Dictionary[StringName, Variant] = {}
+var _dome_dry: Dictionary[StringName, Variant] = {}
+var _terrain_dry: Array = []
+var _signalled_rain := -1.0
+var _signalled_wetness := -1.0
+var _signalled_wind := Vector2(-1.0, 0.0)
+
+
+func _ready() -> void:
+	_random.seed = random_seed
+	_build_children()
+	var start := preset if preset else WeatherPreset.new()
+	_current.blend(start, start, 1.0)
+	_from.blend(start, start, 1.0)
+	_target = start
+	_time_left = _duration_of(start)
+	_configure_rain()
+	_refresh_running()
+
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_EDITOR_PRE_SAVE:
+			_release_world()
+		NOTIFICATION_EDITOR_POST_SAVE:
+			if _is_running():
+				_push_world()
+		NOTIFICATION_EXIT_TREE:
+			_release_world()
+
+
+func _process(delta: float) -> void:
+	_advance_forecast(delta)
+	_advance_transition(delta)
+	_advance_wetness(delta)
+	_follow(delta)
+	_update_rain()
+	_update_timer -= delta
+	if _update_timer <= 0.0:
+		_update_timer = update_interval
+		_push_world()
+
+
+## Starts moving to `new_preset` over `seconds` (Transition Time when negative; 0 changes at
+## once and sets the wetness to match).
+func set_weather(new_preset: WeatherPreset, seconds := -1.0) -> void:
+	if not new_preset:
+		return
+	_from.blend(_current, _current, 1.0)
+	_target = new_preset
+	_transition_length = transition_time if seconds < 0.0 else seconds
+	_transition = 0.0
+	_time_left = _duration_of(new_preset) + _transition_length
+	if is_zero_approx(_transition_length):
+		_advance_transition(0.0)
+		_wetness = 1.0 if new_preset.rain > WETTING_RAIN else 0.0
+	weather_changed.emit(new_preset)
+
+
+## Restarts the forecast from `seed_value` (for example, one seed per game day). With
+## change_now the forecast picks a weather at once, already settled.
+func reseed(seed_value: int, change_now := true) -> void:
+	random_seed = seed_value
+	if change_now and not forecast.is_empty():
+		set_weather(_pick_forecast(), 0.0)
+
+
+func get_current() -> WeatherPreset:
+	return _current
+
+
+# --- Simulation ------------------------------------------------------------------------
+
+func _advance_forecast(delta: float) -> void:
+	if not auto_forecast or forecast.is_empty():
+		return
+	_time_left -= delta
+	if _time_left <= 0.0:
+		set_weather(_pick_forecast())
+
+
+func _pick_forecast() -> WeatherPreset:
+	var total := 0.0
+	for option in forecast:
+		if option and option != _target:
+			total += option.chance
+	if total <= 0.0:
+		return _target if _target else forecast[0]
+	var roll := _random.randf() * total
+	for option in forecast:
+		if not option or option == _target:
+			continue
+		roll -= option.chance
+		if roll <= 0.0:
+			return option
+	return forecast[forecast.size() - 1]
+
+
+func _duration_of(option: WeatherPreset) -> float:
+	return _random.randf_range(option.min_duration, maxf(option.min_duration, option.max_duration))
+
+
+func _advance_transition(delta: float) -> void:
+	if _transition < 1.0:
+		_transition = 1.0 if _transition_length <= 0.0 else minf(1.0, _transition + delta / _transition_length)
+		_current.blend(_from, _target, smoothstep(0.0, 1.0, _transition))
+	if absf(_current.rain - _signalled_rain) >= SIGNAL_STEP or (_current.rain == 0.0 and _signalled_rain != 0.0):
+		_signalled_rain = _current.rain
+		rain_changed.emit(_current.rain)
+	var wind := Vector2(_current.wind_speed, _current.wind_direction)
+	if wind.distance_to(_signalled_wind) >= SIGNAL_STEP:
+		_signalled_wind = wind
+		wind_changed.emit(wind.x, wind.y)
+
+
+func _advance_wetness(delta: float) -> void:
+	if _current.rain > WETTING_RAIN:
+		_wetness = move_toward(_wetness, 1.0, delta * _current.rain / wetting_time)
+	else:
+		_wetness = move_toward(_wetness, 0.0, delta / drying_time)
+	var settled := _wetness == 0.0 or _wetness == 1.0
+	if absf(_wetness - _signalled_wetness) >= SIGNAL_STEP or (settled and _wetness != _signalled_wetness):
+		_signalled_wetness = _wetness
+		wetness_changed.emit(_wetness)
+
+
+## Horizontal drift of falling rain from the wind. Wind direction is where it comes from.
+func _rain_drift() -> Vector3:
+	var toward := Vector3(-sin(_current.wind_direction), 0.0, cos(_current.wind_direction))
+	return toward * _current.wind_speed * wind_slant
+
+
+# --- Rain ------------------------------------------------------------------------------
+
+func _build_children() -> void:
+	_rain = get_node_or_null(WeatherRainFactory.RAIN_NAME) as GPUParticles3D
+	if not _rain:
+		_rain = _adopt(WeatherRainFactory.build_rain(rain_area, rain_height, drop_speed))
+	_splashes = get_node_or_null(WeatherRainFactory.SPLASHES_NAME) as GPUParticles3D
+	if not _splashes:
+		_splashes = _adopt(WeatherRainFactory.build_splashes(_rain.amount))
+	_collision = get_node_or_null(WeatherRainFactory.COLLISION_NAME) as GPUParticlesCollisionHeightField3D
+	if not _collision:
+		_collision = _adopt(WeatherRainFactory.build_collision(rain_area, rain_height))
+	_sound = get_node_or_null(WeatherRainFactory.SOUND_NAME) as AudioStreamPlayer
+	if not _sound:
+		_sound = _adopt(WeatherRainFactory.build_sound())
+	_rain.sub_emitter = _rain.get_path_to(_splashes)
+	_rain.top_level = true
+	_sound.stream = rain_sound
+
+
+## Adds a built child and, in the editor, saves it with the scene (as Sky3D does).
+func _adopt(child: Node) -> Node:
+	add_child(child, true)
+	if Engine.is_editor_hint() and is_inside_tree():
+		child.owner = get_tree().edited_scene_root
+	return child
+
+
+func _configure_rain() -> void:
+	if not _rain:
+		return
+	_rain.lifetime = rain_height / drop_speed
+	_rain.visibility_aabb = AABB(Vector3(-rain_area, -rain_height, -rain_area), Vector3(rain_area * 2.0, rain_height * 2.0, rain_area * 2.0))
+	var process := _rain.process_material as ParticleProcessMaterial
+	if process:
+		process.emission_box_extents = Vector3(rain_area * 0.5, process.emission_box_extents.y, rain_area * 0.5)
+		process.emission_shape_offset = Vector3(0.0, rain_height, 0.0)
+	if _collision:
+		_collision.size = Vector3(rain_area, rain_height + WeatherRainFactory.COLLISION_MARGIN * 2.0, rain_area)
+
+
+func _follow(delta: float) -> void:
+	var target := _follow_target()
+	if not target or not _rain:
+		return
+	var target_position := target.global_position
+	var velocity := Vector3.ZERO
+	if _follow_known and delta > 0.0:
+		velocity = (target_position - _follow_last) / delta
+		if velocity.length() > MAX_FOLLOW_SPEED:
+			velocity = Vector3.ZERO
+	_follow_last = target_position
+	_follow_known = true
+	var lead := Vector3(velocity.x, 0.0, velocity.z) * lead_time
+	# Start drops upwind so they land around the camera after drifting.
+	var upwind := -_rain_drift() * _rain.lifetime * 0.5
+	_rain.global_transform = Transform3D(Basis.IDENTITY, target_position + lead + upwind)
+
+
+func _follow_target() -> Node3D:
+	if not follow_path.is_empty():
+		return get_node_or_null(follow_path) as Node3D
+	if Engine.is_editor_hint():
+		var editor := Engine.get_singleton(&"EditorInterface")
+		var viewport: SubViewport = editor.get_editor_viewport_3d(0) if editor else null
+		return viewport.get_camera_3d() if viewport else null
+	return get_viewport().get_camera_3d()
+
+
+func _update_rain() -> void:
+	if not _rain:
+		return
+	var rain := _current.rain
+	var raining := _is_running() and rain > 0.0
+	_rain.emitting = raining
+	_rain.amount_ratio = rain
+	var process := _rain.process_material as ParticleProcessMaterial
+	if process:
+		var velocity := Vector3.DOWN * drop_speed + _rain_drift()
+		var speed := velocity.length()
+		process.direction = velocity / speed
+		process.initial_velocity_min = speed * (1.0 - DROP_SPEED_VARIATION)
+		process.initial_velocity_max = speed * (1.0 + DROP_SPEED_VARIATION)
+	if _sound and _sound.stream:
+		_sound.volume_db = rain_volume_db + linear_to_db(rain) if raining else SILENT_DB
+		if raining and not _sound.playing:
+			_sound.play()
+		elif not raining and _sound.playing:
+			_sound.stop()
+
+
+# --- World: sky, materials, terrain ----------------------------------------------------
+
+func _is_running() -> bool:
+	return weather_enabled and is_inside_tree() and (editor_preview or not Engine.is_editor_hint())
+
+
+func _refresh_running() -> void:
+	if not is_node_ready():
+		return
+	var running := _is_running()
+	set_process(running)
+	if running:
+		_push_world()
+	else:
+		_release_world()
+	_update_rain()
+
+
+func _sky() -> Node:
+	return get_node_or_null(sky_path) if not sky_path.is_empty() else null
+
+
+func _dome() -> Object:
+	var sky := _sky()
+	return sky.get(SKY_DOME) as Object if sky else null
+
+
+func _terrain_textures() -> Array:
+	var textures := []
+	var terrain := get_node_or_null(terrain_path) if not terrain_path.is_empty() else null
+	if not terrain or not terrain.is_class(TERRAIN_CLASS):
+		return textures
+	var assets: Object = terrain.get(&"assets")
+	if not assets:
+		return textures
+	for index in assets.call(&"get_texture_count"):
+		var texture: Object = assets.call(&"get_texture_asset", index)
+		if texture:
+			textures.append(texture)
+	return textures
+
+
+## Records the values the weather is about to override.
+func _capture_world() -> void:
+	if _captured:
+		return
+	_captured = true
+	_sky_dry.clear()
+	_dome_dry.clear()
+	_terrain_dry.clear()
+	var sky := _sky()
+	if sky:
+		for property in SKY_PROPERTIES:
+			_sky_dry[property] = sky.get(property)
+	var dome := _dome()
+	if dome:
+		for property in DOME_PROPERTIES:
+			_dome_dry[property] = dome.get(property)
+	for texture: Object in _terrain_textures():
+		_terrain_dry.append([texture, texture.get(&"roughness"), texture.get(&"albedo_color")])
+
+
+func _push_world() -> void:
+	if not _is_running():
+		return
+	_capture_world()
+	var sky := _sky()
+	if sky and not _sky_dry.is_empty():
+		sky.set(SKY_SUN_ENERGY, _sky_dry[SKY_SUN_ENERGY] * _current.sunlight)
+		sky.set(SKY_SHADOW_OPACITY, _sky_dry[SKY_SHADOW_OPACITY] * _current.shadow_strength)
+		sky.set(SKY_CLOUD_INTENSITY, _sky_dry[SKY_CLOUD_INTENSITY] * _current.cloud_brightness)
+		sky.set(SKY_WIND_SPEED, _current.wind_speed)
+		sky.set(SKY_WIND_DIRECTION, _current.wind_direction)
+	var dome := _dome()
+	if dome and not _dome_dry.is_empty():
+		dome.set(DOME_CUMULUS, _current.cumulus_coverage)
+		dome.set(DOME_CIRRUS, _current.cirrus_coverage)
+		dome.set(DOME_FOG, _dome_dry[DOME_FOG] * _current.fog)
+	for wet in wet_materials:
+		if wet:
+			wet.apply(_wetness)
+	for entry: Array in _terrain_dry:
+		var dry_albedo: Color = entry[2]
+		var shade := 1.0 - terrain_wet_darkening * _wetness
+		entry[0].set(&"roughness", clampf(entry[1] + terrain_wet_roughness * _wetness, -1.0, 1.0))
+		entry[0].set(&"albedo_color", Color(dry_albedo.r * shade, dry_albedo.g * shade, dry_albedo.b * shade, dry_albedo.a))
+	_set_global(WETNESS_GLOBAL, _wetness)
+	_set_global(RAIN_GLOBAL, _current.rain)
+
+
+## Puts back everything the weather changed.
+func _release_world() -> void:
+	if not _captured:
+		return
+	_captured = false
+	var sky := _sky()
+	if sky:
+		for property: StringName in _sky_dry:
+			sky.set(property, _sky_dry[property])
+	var dome := _dome()
+	if dome:
+		for property: StringName in _dome_dry:
+			dome.set(property, _dome_dry[property])
+	for wet in wet_materials:
+		if wet:
+			wet.restore()
+	for entry: Array in _terrain_dry:
+		entry[0].set(&"roughness", entry[1])
+		entry[0].set(&"albedo_color", entry[2])
+	_set_global(WETNESS_GLOBAL, 0.0)
+	_set_global(RAIN_GLOBAL, 0.0)
+
+
+func _set_global(parameter: StringName, value: float) -> void:
+	if ProjectSettings.has_setting(SHADER_GLOBALS_PREFIX + parameter):
+		RenderingServer.global_shader_parameter_set(parameter, value)

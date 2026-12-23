@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="WeatherPreset" format=3]
+
+[ext_resource type="Script" path="res://addons/weather_3d/src/weather_preset.gd" id="1_preset"]
+
+[resource]
+script = ExtResource("1_preset")
+display_name = "Fog"
+cumulus_coverage = 0.6
+cirrus_coverage = 0.5
+cloud_brightness = 0.8
+sunlight = 0.6
+shadow_strength = 0.5
+fog = 25.0
+wind_speed = 0.5
+wind_direction = 0.0
+rain = 0.0
+chance = 0.5
+min_duration = 60.0
+max_duration = 150.0

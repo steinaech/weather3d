@@ -4,7 +4,8 @@ class_name Weather3D
 extends Node3D
 
 ## Weather for a 3D scene: clouds, sunlight, fog and wind on a Sky3D sky, rain that falls
-## around the camera and stops under roofs, and a world that gets wet and dries again.
+## around the camera and stops under roofs, lightning with thunder, and a world that gets wet
+## and dries again.
 ##
 ## Add a Weather3D node next to your Sky3D (and Terrain3D) and point Sky Path and Terrain
 ## Path at them. It adds its rain nodes as children the first time (restyle them in the
@@ -25,6 +26,8 @@ signal rain_changed(intensity: float)
 signal wetness_changed(wetness: float)
 ## Wind changed: speed in m/s and where it comes from (radians, 0 north, Sky3D's convention).
 signal wind_changed(speed: float, direction: float)
+## Lightning struck `distance` metres from the camera. Its thunder follows when sound would.
+signal lightning_struck(at: Vector3, distance: float)
 
 const TERRAIN_CLASS := &"Terrain3D"
 ## Global shader parameters set when they exist (the plugin adds them to Project Settings),
@@ -53,6 +56,10 @@ const MAX_FOLLOW_SPEED := 150.0
 ## Spread of drop speeds around the falling speed.
 const DROP_SPEED_VARIATION := 0.1
 const SILENT_DB := -80.0
+## Used while Rain Sound and Lightning are empty. Loaded when needed, so this script does not
+## depend on the sounds having been imported.
+const DEFAULT_RAIN_SOUND := "res://addons/weather_3d/sounds/rain_loop.ogg"
+const DEFAULT_LIGHTNING := "res://addons/weather_3d/presets/lightning.tres"
 
 ## Turns all weather effects on or off.
 @export var weather_enabled := true:
@@ -94,6 +101,8 @@ var wetness := 0.0:
 	set(value):
 		random_seed = value
 		_random.seed = value
+		if _lightning:
+			_lightning.reseed(value)
 
 @export_group("Links")
 ## The Sky3D node whose clouds, light, fog and wind follow the weather. Optional.
@@ -123,14 +132,23 @@ var wetness := 0.0:
 ## Rain is dropped this many seconds ahead of a moving camera, so a fast car drives into
 ## the rain instead of out of it.
 @export_range(0.0, 2.0, 0.05, "suffix:s") var lead_time := 0.5
-## Looping rain sound, played louder the harder it rains. Optional.
+## Looping rain sound, played louder the harder it rains. Empty: the add-on's own.
 @export var rain_sound: AudioStream:
 	set(value):
 		rain_sound = value
 		if _sound:
-			_sound.stream = value
+			_sound.stream = _rain_stream()
 ## Rain sound volume at the heaviest rain.
 @export_range(-60.0, 12.0, 0.5, "suffix:dB") var rain_volume_db := -6.0
+
+@export_group("Lightning")
+## How lightning looks and thunder sounds. Empty: the add-on's presets/lightning.tres. How
+## often it strikes is each preset's own Lightning setting.
+@export var lightning: WeatherLightningSettings:
+	set(value):
+		lightning = value
+		if _lightning:
+			_lightning.settings = _lightning_settings()
 
 @export_group("Wetness")
 ## Seconds of the heaviest rain to soak a dry world. Lighter rain takes longer.
@@ -172,6 +190,7 @@ var _rain: GPUParticles3D
 var _splashes: GPUParticles3D
 var _collision: GPUParticlesCollisionHeightField3D
 var _sound: AudioStreamPlayer
+var _lightning: WeatherLightning
 ## Values the weather overrides, as they were before it touched them, so they can go back.
 var _captured := false
 var _sky_dry: Dictionary[StringName, Variant] = {}
@@ -211,6 +230,7 @@ func _process(delta: float) -> void:
 	_advance_wetness(delta)
 	_follow(delta)
 	_update_rain()
+	_lightning.advance(delta, _current.lightning, _follow_target())
 	_update_timer -= delta
 	if _update_timer <= 0.0:
 		_update_timer = update_interval
@@ -228,8 +248,9 @@ func set_weather(new_preset: WeatherPreset, seconds := -1.0) -> void:
 	_transition = 0.0
 	_time_left = _duration_of(new_preset) + _transition_length
 	if is_zero_approx(_transition_length):
-		_advance_transition(0.0)
+		_transition = 1.0
 		_wetness = 1.0 if new_preset.rain > WETTING_RAIN else 0.0
+		refresh()
 	weather_changed.emit(new_preset)
 
 
@@ -243,6 +264,30 @@ func reseed(seed_value: int, change_now := true) -> void:
 
 func get_current() -> WeatherPreset:
 	return _current
+
+
+## Applies the weather to the world now instead of at the next update. Call it after editing
+## the preset in force, or after changing the weather while the game is paused.
+func refresh() -> void:
+	if not _target:
+		return
+	_current.blend(_from, _target, smoothstep(0.0, 1.0, _transition))
+	_signal_changes()
+	_advance_wetness(0.0)
+	_update_rain()
+	_push_world()
+
+
+## Sets how wet the world is, 0 dry to 1 soaked. It goes on wetting or drying from there.
+func set_wetness(value: float) -> void:
+	_wetness = clampf(value, 0.0, 1.0)
+	refresh()
+
+
+## Strikes lightning now, in any weather (at most one strike per 1.5 seconds).
+func strike_lightning() -> void:
+	if _lightning:
+		_lightning.request_strike()
 
 
 # --- Simulation ------------------------------------------------------------------------
@@ -280,6 +325,10 @@ func _advance_transition(delta: float) -> void:
 	if _transition < 1.0:
 		_transition = 1.0 if _transition_length <= 0.0 else minf(1.0, _transition + delta / _transition_length)
 		_current.blend(_from, _target, smoothstep(0.0, 1.0, _transition))
+	_signal_changes()
+
+
+func _signal_changes() -> void:
 	if absf(_current.rain - _signalled_rain) >= SIGNAL_STEP or (_current.rain == 0.0 and _signalled_rain != 0.0):
 		_signalled_rain = _current.rain
 		rain_changed.emit(_current.rain)
@@ -323,7 +372,21 @@ func _build_children() -> void:
 		_sound = _adopt(WeatherRainFactory.build_sound())
 	_rain.sub_emitter = _rain.get_path_to(_splashes)
 	_rain.top_level = true
-	_sound.stream = rain_sound
+	_sound.stream = _rain_stream()
+	if not _lightning:
+		_lightning = WeatherLightning.new()
+		_lightning.settings = _lightning_settings()
+		_lightning.reseed(random_seed)
+		_lightning.struck.connect(lightning_struck.emit)
+		add_child(_lightning, false, INTERNAL_MODE_BACK)
+
+
+func _rain_stream() -> AudioStream:
+	return rain_sound if rain_sound else load(DEFAULT_RAIN_SOUND) as AudioStream
+
+
+func _lightning_settings() -> WeatherLightningSettings:
+	return lightning if lightning else load(DEFAULT_LIGHTNING) as WeatherLightningSettings
 
 
 ## Adds a built child and, in the editor, saves it with the scene (as Sky3D does).
@@ -412,6 +475,7 @@ func _refresh_running() -> void:
 		_push_world()
 	else:
 		_release_world()
+		_lightning.clear()
 	_update_rain()
 
 

@@ -3,10 +3,10 @@
 class_name WeatherPreset
 extends Resource
 
-## One kind of weather: how cloudy, windy, misty and wet it is, and how often and how long
-## the forecast picks it. Weather3D cross-fades between presets. Cloud coverage, wind and
-## rain are absolute; light, cloud brightness and fog scale the values set on the sky, so a
-## preset works with any Sky3D look. Save presets as .tres files and share them.
+## One kind of weather: how cloudy, windy, misty, wet and thundery it is, and how often and
+## how long the forecast picks it. Weather3D cross-fades between presets. Cloud coverage, wind,
+## rain and lightning are absolute; light, cloud brightness and fog scale the values set on the
+## sky, so a preset works with any Sky3D look. Save presets as .tres files and share them.
 
 @export var display_name := "Clear"
 
@@ -39,6 +39,11 @@ extends Resource
 ## 0 is dry, 1 is the heaviest rain Weather3D draws.
 @export_range(0.0, 1.0, 0.01) var rain := 0.0
 
+@export_group("Lightning")
+## Lightning strikes per minute, on average. 0 for none. How strikes look and sound is
+## Weather3D's Lightning setting.
+@export_range(0.0, 30.0, 0.1, "suffix:/min") var lightning := 0.0
+
 @export_group("Forecast")
 ## How often the forecast picks this preset compared with the others. 0 never.
 @export_range(0.0, 10.0, 0.05) var chance := 1.0
@@ -60,3 +65,4 @@ func blend(from: WeatherPreset, to: WeatherPreset, weight: float) -> void:
 	wind_speed = lerpf(from.wind_speed, to.wind_speed, weight)
 	wind_direction = lerp_angle(from.wind_direction, to.wind_direction, weight)
 	rain = lerpf(from.rain, to.rain, weight)
+	lightning = lerpf(from.lightning, to.lightning, weight)

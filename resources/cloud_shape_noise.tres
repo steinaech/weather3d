@@ -1,0 +1,14 @@
+[gd_resource type="NoiseTexture3D" format=3]
+
+[sub_resource type="FastNoiseLite" id="Noise"]
+noise_type = 0
+seed = 11
+frequency = 0.045
+fractal_octaves = 3
+
+[resource]
+width = 96
+height = 96
+depth = 96
+noise = SubResource("Noise")
+seamless = true

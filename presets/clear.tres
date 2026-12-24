@@ -5,9 +5,11 @@
 [resource]
 script = ExtResource("1_preset")
 display_name = "Clear"
-cumulus_coverage = 0.2
+cumulus_coverage = 0.18
 cirrus_coverage = 0.25
 cloud_brightness = 1.0
+cloud_base = 1500.0
+cloud_thickness = 600.0
 sunlight = 1.0
 shadow_strength = 1.0
 fog = 1.0

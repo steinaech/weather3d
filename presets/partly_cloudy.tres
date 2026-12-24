@@ -5,9 +5,11 @@
 [resource]
 script = ExtResource("1_preset")
 display_name = "Partly cloudy"
-cumulus_coverage = 0.5
+cumulus_coverage = 0.45
 cirrus_coverage = 0.4
 cloud_brightness = 1.0
+cloud_base = 1300.0
+cloud_thickness = 1100.0
 sunlight = 1.0
 shadow_strength = 1.0
 fog = 1.0

@@ -1,0 +1,24 @@
+[gd_resource type="Resource" script_class="WeatherPreset" format=3]
+
+[ext_resource type="Script" path="res://addons/weather_3d/src/weather_preset.gd" id="1_preset"]
+
+[resource]
+script = ExtResource("1_preset")
+display_name = "Distant thunderstorm"
+cumulus_coverage = 0.22
+cirrus_coverage = 0.35
+cloud_brightness = 1.0
+cloud_base = 1300.0
+cloud_thickness = 1100.0
+distant_storm = 1.0
+sunlight = 0.9
+shadow_strength = 1.0
+sky_brightness = 0.75
+fog = 0.3
+wind_speed = 5.0
+wind_direction = 0.8
+rain = 0.0
+lightning = 10.0
+chance = 0.6
+min_duration = 90.0
+max_duration = 200.0

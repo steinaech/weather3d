@@ -3,9 +3,12 @@
 Weather for Godot 4 3D scenes, made to sit next to [Sky3D](https://github.com/TokisanGames/Sky3D)
 and [Terrain3D](https://github.com/TokisanGames/Terrain3D):
 
-- clouds, sunlight, shadows, fog and wind on a Sky3D sky;
+- its own raymarched clouds on a Sky3D sky, from fair-weather puffs to a dark, lumpy storm
+  ceiling, with sunlight, shadows, air colour, fog and wind to match;
+- a thunderstorm that can stand on the horizon while it stays dry where you are;
 - rain around the camera, with splashes and sound, that stops under roofs;
-- lightning bolts and flashes, with thunder that arrives after the time sound takes;
+- lightning bolts and flashes that light the clouds up from inside, with thunder that arrives
+  after the time sound takes;
 - a world that gets wet in the rain and dries afterwards: materials and Terrain3D textures
   darken and shine;
 - a seeded forecast that moves between weather presets.
@@ -32,14 +35,15 @@ on the sky, materials and terrain is put back before each save.
 
 ## Presets
 
-A `WeatherPreset` is a resource. Eight come with the addon in `presets/`: clear, partly
-cloudy, overcast, drizzle, rain, storm, thunderstorm and fog.
+A `WeatherPreset` is a resource. Nine come with the addon in `presets/`: clear, partly
+cloudy, overcast, drizzle, rain, storm, thunderstorm, distant thunderstorm and fog.
 
 | Group | Settings |
 | --- | --- |
-| Clouds | Cumulus and cirrus coverage (absolute); cloud brightness (scales the sky's) |
-| Light | Sunlight and shadow strength (scale the sky's) |
-| Fog | Fog (scales the sky's fog density) |
+| Clouds | Cumulus and cirrus coverage; cloud brightness; base height and thickness (m); billow (flat sheet to heaped); relief (how far lumps sag) |
+| Distant Storm | A thunderstorm on the horizon, 0 to 1. Lightning strikes inside it |
+| Light | Sunlight, shadow strength and sky brightness (scale the sky's); sky greyness |
+| Fog | Fog (scales the sky's fog density); sky haze (how far fog climbs over the clouds) |
 | Wind | Speed (m/s) and direction it comes from (Sky3D's convention: 0 north) |
 | Rain | 0 dry to 1 heaviest |
 | Lightning | Strikes per minute, on average |
@@ -47,6 +51,22 @@ cloudy, overcast, drizzle, rain, storm, thunderstorm and fog.
 
 Because light, cloud brightness and fog are scales, a preset works with any Sky3D look:
 tune the sky for clear weather, and the presets darken and thicken it from there.
+
+## Clouds
+
+With **Clouds > Detailed Clouds** on, Weather3D puts its own shader
+(`shaders/weather_sky.gdshader`) on the sky's material while it runs. The shader includes
+Sky3D's, so the atmosphere, sun, moon, stars and cirrus are still Sky3D's; only its cumulus
+clouds are replaced. Sky3D's files are not changed, and its shader is put back before saves.
+Sky3D's cumulus settings and debug grids do nothing meanwhile.
+
+- **Cloud Detail** lowers to simple, rounded clouds for a plainer art style.
+- **Cloud Steps** trades smoothness for speed.
+- **Distant Storm Distance** is how far off a preset's Distant Storm stands; its direction is
+  random, from the seed.
+
+The cloud shapes come from two engine-generated `NoiseTexture3D` files in `resources/`. This
+needs Sky3D 2.2 and Forward+ or Mobile; in Compatibility the sky keeps Sky3D's own clouds.
 
 ## Lightning and thunder
 
@@ -62,8 +82,10 @@ Also give players a setting for `flash_strength`: at 0 they only hear the thunde
 ## What it drives on Sky3D
 
 Cumulus coverage, cirrus coverage, wind speed and wind direction (set from the preset), and
-sun energy, sun shadow opacity, cloud intensity and fog density (the sky's own values times
-the preset). Set those through presets rather than on the sky while Weather3D runs.
+sun energy, sun shadow opacity, cloud intensity, fog density and falloff, and the
+atmosphere's sun intensity, sun glow (Mie intensity), day tint and horizon tint (the sky's own
+values changed by the preset). Detailed Clouds also swaps the sky material's shader. Set those
+through presets rather than on the sky while Weather3D runs.
 
 ## Scripting
 
@@ -89,6 +111,9 @@ The rain is one GPU particle system (about 10,000 drops over a 60 m square at fu
 scaled down by rain strength) plus a splash sub-emitter and a 512 × 512 collision
 heightfield that re-renders when the camera moves. Sky and material updates run every
 **Updates > Update Interval** (0.1 s), since each sky change re-renders its lighting.
+
+The clouds are drawn at half resolution. On an RTX 3060 Ti at 3440 × 1440 they cost
+about 1 to 2 ms a frame more than Sky3D's.
 
 ## Sounds
 

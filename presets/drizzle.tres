@@ -5,11 +5,17 @@
 [resource]
 script = ExtResource("1_preset")
 display_name = "Drizzle"
-cumulus_coverage = 0.9
+cumulus_coverage = 1.0
 cirrus_coverage = 1.0
-cloud_brightness = 0.6
+cloud_brightness = 0.75
+cloud_base = 600.0
+cloud_thickness = 800.0
+cloud_billow = 0.15
+cloud_relief = 0.2
 sunlight = 0.5
 shadow_strength = 0.4
+sky_brightness = 0.65
+sky_greyness = 0.85
 fog = 4.0
 wind_speed = 4.0
 wind_direction = 1.3

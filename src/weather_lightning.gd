@@ -54,6 +54,14 @@ const BRANCH_WIDTH := 0.45
 const BRANCH_LEAN := Vector2(0.4, 1.1)
 ## How far sideways a bolt's top is from its foot, as a share of its height.
 const BOLT_LEAN := 0.25
+## Strikes in a storm on the horizon: how far they spread around its middle (radians, and as
+## a share of its distance), how many show a bolt below the cloud, how bright that bolt is, and
+## how much of the light reaches the world here.
+const DISTANT_SPREAD := 0.22
+const DISTANT_DEPTH := 0.12
+const DISTANT_BOLT_SHARE := 0.35
+const DISTANT_BRIGHTNESS := 0.7
+const DISTANT_LIGHT := 0.08
 const TEXTURE_SIZE := 64
 const EDGE_TEXTURE_HEIGHT := 4
 ## The glow fades out smoothly from its middle and spreads sideways along the clouds.
@@ -65,6 +73,21 @@ const EDGE_OFFSETS: Array[float] = [0.0, 0.4, 0.5, 0.6, 1.0]
 const EDGE_ALPHAS: Array[float] = [0.0, 0.08, 1.0, 0.08, 0.0]
 
 var settings := WeatherLightningSettings.new()
+## Where a storm on the horizon stands, from the camera (x east, y south), and the share of
+## strikes that happen there instead of around the camera.
+var storm_position := Vector2.ZERO
+var storm_share := 0.0
+## True when the clouds themselves light up (WeatherClouds), so the glow drawn in front of
+## them is not needed.
+var clouds_light_up := false
+
+## The strike under way: where it is from the camera (at the camera's height), whether it is in
+## the storm on the horizon, how high up in the cloud it is (0 to 1), and how bright its flash
+## is right now (0 when dark).
+var strike_offset := Vector3.ZERO
+var is_strike_distant := false
+var strike_height := 0.0
+var flash_level := 0.0
 
 var _random := RandomNumberGenerator.new()
 ## Strikes still to build up before the next one; counts down with the strike rate.
@@ -73,6 +96,7 @@ var _requested := false
 var _since_strike := MIN_STRIKE_GAP
 var _has_return_stroke := false
 var _brightness := 0.0
+var _light_share := 1.0
 ## Thunder on its way: {wait, at, distance}.
 var _coming_thunder: Array[Dictionary] = []
 ## Stands where the strike is, facing the camera.
@@ -142,11 +166,24 @@ func _strike_around(viewer: Node3D) -> void:
 	_charge = _next_charge()
 	_since_strike = 0.0
 	_has_return_stroke = _random.randf() < RETURN_STROKE_CHANCE
-	var farthest := maxf(settings.min_distance, settings.max_distance)
-	var distance := _random.randf_range(settings.min_distance, farthest)
-	var toward := Vector3.FORWARD.rotated(Vector3.UP, _random.randf() * TAU)
-	var at := viewer.global_position + toward * distance
-	_brightness = lerpf(1.0, FAR_BRIGHTNESS, inverse_lerp(0.0, farthest, distance))
+	is_strike_distant = storm_share > 0.0 and _random.randf() < storm_share
+	strike_height = _random.randf()
+	var distance: float
+	var toward: Vector3
+	if is_strike_distant:
+		distance = storm_position.length() * (1.0 + _random.randf_range(-DISTANT_DEPTH, DISTANT_DEPTH))
+		toward = Vector3(storm_position.x, 0.0, storm_position.y).normalized()
+		toward = toward.rotated(Vector3.UP, _random.randf_range(-DISTANT_SPREAD, DISTANT_SPREAD))
+		_brightness = DISTANT_BRIGHTNESS
+		_light_share = DISTANT_LIGHT
+	else:
+		var farthest := maxf(settings.min_distance, settings.max_distance)
+		distance = _random.randf_range(settings.min_distance, farthest)
+		toward = Vector3.FORWARD.rotated(Vector3.UP, _random.randf() * TAU)
+		_brightness = lerpf(1.0, FAR_BRIGHTNESS, inverse_lerp(0.0, farthest, distance))
+		_light_share = 1.0
+	strike_offset = toward * distance
+	var at := viewer.global_position + strike_offset
 	_place_strike(viewer, toward, distance)
 	_coming_thunder.append({wait = distance / SPEED_OF_SOUND, at = at, distance = distance})
 	struck.emit(at, distance)
@@ -160,9 +197,10 @@ func _place_strike(viewer: Node3D, toward: Vector3, distance: float) -> void:
 	var facing := Basis.looking_at(toward)
 	_strike.global_transform = Transform3D(facing.scaled(Vector3.ONE * shrink), viewer.global_position + foot * shrink)
 	var height := settings.cloud_height + FOOT_DROP
-	_bolt.visible = _random.randf() < settings.bolt_share
+	_bolt.visible = _random.randf() < (DISTANT_BOLT_SHARE if is_strike_distant else settings.bolt_share)
 	if _bolt.visible:
 		_bolt.mesh = _bolt_mesh(height, maxf(settings.bolt_width, distance * MIN_WIDTH_SHARE))
+	_glow.visible = not clouds_light_up
 	_glow.position = Vector3.UP * height
 	_glow.scale = GLOW_SHAPE * maxf(settings.glow_size * distance, 1.0)
 	# The light shines from the clouds at the strike toward the camera.
@@ -174,13 +212,14 @@ func _update_flash() -> void:
 	if _has_return_stroke:
 		flash = maxf(flash, _flash_at(_since_strike - RETURN_STROKE_DELAY) * RETURN_STROKE_STRENGTH)
 	flash *= _brightness * settings.flash_strength
+	flash_level = flash
 	var is_lit := flash > 0.0
 	_strike.visible = is_lit
 	_light.visible = is_lit
 	if not is_lit:
 		return
 	_light.light_color = settings.colour
-	_light.light_energy = settings.light_energy * flash
+	_light.light_energy = settings.light_energy * flash * _light_share
 	_bolt_material.albedo_color = _shade(BOLT_BRIGHTNESS * flash)
 	_glow_material.albedo_color = _shade(GLOW_BRIGHTNESS * flash)
 

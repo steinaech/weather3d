@@ -12,7 +12,10 @@ extends Node3D
 ## inspector). Pick the starting weather in Preset and list the presets the forecast may
 ## move between. It drives these Sky3D settings, so set them through presets rather than on
 ## the sky: cumulus and cirrus coverage, wind speed and direction (absolute), and sun energy,
-## sun shadow opacity, cloud intensity and fog density (scaled from the values on the sky).
+## sun shadow opacity, cloud intensity, fog density and falloff, the glow around the sun
+## (atm_sun_mie_intensity) and the air's brightness and colour (atm_sun_intensity,
+## atm_day_tint, atm_horizon_light_tint), all scaled from the values on the sky. It also draws
+## the clouds, in place of Sky3D's cumulus (see Detailed Clouds).
 ##
 ## Wetness lowers the roughness and darkens the colour of the Wet Materials and of every
 ## Terrain3D texture. It runs in game; in the editor only while Editor Preview is on, and
@@ -45,8 +48,15 @@ const SKY_WIND_DIRECTION := &"wind_direction"
 const DOME_CUMULUS := &"cumulus_coverage"
 const DOME_CIRRUS := &"cirrus_coverage"
 const DOME_FOG := &"fog_density"
+const DOME_FOG_FALLOFF := &"fog_falloff"
+const DOME_SUN_GLOW := &"atm_sun_mie_intensity"
+const DOME_AIR_BRIGHTNESS := &"atm_sun_intensity"
+const DOME_AIR_COLOUR := &"atm_day_tint"
+const DOME_HORIZON_COLOUR := &"atm_horizon_light_tint"
+## The tint that turns Sky3D's blue air grey.
+const GREY_AIR := Color(0.91, 0.865, 0.88)
 const SKY_PROPERTIES: Array[StringName] = [SKY_SUN_ENERGY, SKY_SHADOW_OPACITY, SKY_CLOUD_INTENSITY, SKY_WIND_SPEED, SKY_WIND_DIRECTION]
-const DOME_PROPERTIES: Array[StringName] = [DOME_CUMULUS, DOME_CIRRUS, DOME_FOG]
+const DOME_PROPERTIES: Array[StringName] = [DOME_CUMULUS, DOME_CIRRUS, DOME_FOG, DOME_FOG_FALLOFF, DOME_SUN_GLOW, DOME_AIR_BRIGHTNESS, DOME_AIR_COLOUR, DOME_HORIZON_COLOUR]
 ## Rain below this does not wet anything.
 const WETTING_RAIN := 0.02
 ## Smallest change worth a signal.
@@ -56,6 +66,8 @@ const MAX_FOLLOW_SPEED := 150.0
 ## Spread of drop speeds around the falling speed.
 const DROP_SPEED_VARIATION := 0.1
 const SILENT_DB := -80.0
+## Keeps the storm on the horizon out of the forecast's random stream.
+const STORM_SEED_SALT := 7919
 ## Used while Rain Sound and Lightning are empty. Loaded when needed, so this script does not
 ## depend on the sounds having been imported.
 const DEFAULT_RAIN_SOUND := "res://addons/weather_3d/sounds/rain_loop.ogg"
@@ -103,6 +115,7 @@ var wetness := 0.0:
 		_random.seed = value
 		if _lightning:
 			_lightning.reseed(value)
+		_place_storm()
 
 @export_group("Links")
 ## The Sky3D node whose clouds, light, fog and wind follow the weather. Optional.
@@ -111,6 +124,26 @@ var wetness := 0.0:
 @export_node_path("Node3D") var terrain_path: NodePath
 ## Rain falls around this node. Empty: the active camera (the editor camera when previewing).
 @export_node_path("Node3D") var follow_path: NodePath
+
+@export_group("Clouds")
+## Draws Weather3D's own clouds instead of Sky3D's: they keep their shape when the sky closes
+## over, reach the horizon and light up with lightning. Needs Forward+ or Mobile.
+@export var detailed_clouds := true:
+	set(value):
+		detailed_clouds = value
+		if not value:
+			_clouds.release()
+		if is_node_ready():
+			_push_world()
+## How ragged clouds are. Low values make simple, rounded clouds for a plainer look.
+@export_range(0.0, 1.0, 0.01) var cloud_detail := 1.0
+## Samples through the clouds for each pixel. More is smoother and slower.
+@export_range(16, 128, 1) var cloud_steps := 64
+## How far away a preset's Distant Storm stands. Its direction is random, from the seed.
+@export_range(16000.0, 40000.0, 100.0, "suffix:m") var distant_storm_distance := 28000.0:
+	set(value):
+		distant_storm_distance = value
+		_place_storm()
 
 @export_group("Rain")
 ## Width of the square of rain around the camera.
@@ -191,6 +224,9 @@ var _splashes: GPUParticles3D
 var _collision: GPUParticlesCollisionHeightField3D
 var _sound: AudioStreamPlayer
 var _lightning: WeatherLightning
+var _clouds := WeatherClouds.new()
+## Where a storm on the horizon stands, from the camera: x east, y south.
+var _storm_position := Vector2.ZERO
 ## Values the weather overrides, as they were before it touched them, so they can go back.
 var _captured := false
 var _sky_dry: Dictionary[StringName, Variant] = {}
@@ -203,6 +239,7 @@ var _signalled_wind := Vector2(-1.0, 0.0)
 
 func _ready() -> void:
 	_random.seed = random_seed
+	_place_storm()
 	_build_children()
 	var start := preset if preset else WeatherPreset.new()
 	_current.blend(start, start, 1.0)
@@ -230,7 +267,8 @@ func _process(delta: float) -> void:
 	_advance_wetness(delta)
 	_follow(delta)
 	_update_rain()
-	_lightning.advance(delta, _current.lightning, _follow_target())
+	_advance_lightning(delta)
+	_clouds.advance(delta, _wind_toward() * _current.wind_speed)
 	_update_timer -= delta
 	if _update_timer <= 0.0:
 		_update_timer = update_interval
@@ -349,10 +387,29 @@ func _advance_wetness(delta: float) -> void:
 		wetness_changed.emit(_wetness)
 
 
-## Horizontal drift of falling rain from the wind. Wind direction is where it comes from.
+func _advance_lightning(delta: float) -> void:
+	_lightning.storm_position = _storm_position
+	_lightning.storm_share = _current.distant_storm
+	_lightning.clouds_light_up = _clouds.is_active()
+	_lightning.advance(delta, _current.lightning, _follow_target())
+	_clouds.flash(_lightning, _lightning.settings.colour, _lightning.flash_level)
+
+
+func _place_storm() -> void:
+	var stream := RandomNumberGenerator.new()
+	stream.seed = random_seed + STORM_SEED_SALT
+	_storm_position = Vector2.from_angle(stream.randf() * TAU) * distant_storm_distance
+
+
+## Where the wind blows to: x east, y south. Wind direction is where it comes from.
+func _wind_toward() -> Vector2:
+	return Vector2(-sin(_current.wind_direction), cos(_current.wind_direction))
+
+
+## Horizontal drift of falling rain from the wind.
 func _rain_drift() -> Vector3:
-	var toward := Vector3(-sin(_current.wind_direction), 0.0, cos(_current.wind_direction))
-	return toward * _current.wind_speed * wind_slant
+	var toward := _wind_toward()
+	return Vector3(toward.x, 0.0, toward.y) * _current.wind_speed * wind_slant
 
 
 # --- Rain ------------------------------------------------------------------------------
@@ -539,6 +596,15 @@ func _push_world() -> void:
 		dome.set(DOME_CUMULUS, _current.cumulus_coverage)
 		dome.set(DOME_CIRRUS, _current.cirrus_coverage)
 		dome.set(DOME_FOG, _dome_dry[DOME_FOG] * _current.fog)
+		dome.set(DOME_FOG_FALLOFF, _dome_dry[DOME_FOG_FALLOFF] / _current.sky_haze)
+		# Sky3D draws this glow over the clouds, so it has to fade with the sun behind them.
+		dome.set(DOME_SUN_GLOW, _dome_dry[DOME_SUN_GLOW] * _current.sunlight)
+		dome.set(DOME_AIR_BRIGHTNESS, _dome_dry[DOME_AIR_BRIGHTNESS] * _current.sky_brightness)
+		for property: StringName in [DOME_AIR_COLOUR, DOME_HORIZON_COLOUR]:
+			var air: Color = _dome_dry[property]
+			dome.set(property, air.lerp(GREY_AIR, _current.sky_greyness))
+	if detailed_clouds:
+		_clouds.apply(sky, _current, _storm_position, cloud_detail, cloud_steps)
 	for wet in wet_materials:
 		if wet:
 			wet.apply(_wetness)
@@ -556,6 +622,7 @@ func _release_world() -> void:
 	if not _captured:
 		return
 	_captured = false
+	_clouds.release()
 	var sky := _sky()
 	if sky:
 		for property: StringName in _sky_dry:

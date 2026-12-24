@@ -5,12 +5,18 @@
 [resource]
 script = ExtResource("1_preset")
 display_name = "Fog"
-cumulus_coverage = 0.6
+cumulus_coverage = 0.95
 cirrus_coverage = 0.5
 cloud_brightness = 0.8
+cloud_base = 500.0
+cloud_thickness = 500.0
+cloud_billow = 0.1
 sunlight = 0.6
 shadow_strength = 0.5
+sky_brightness = 0.85
+sky_greyness = 0.6
 fog = 25.0
+sky_haze = 1.0
 wind_speed = 0.5
 wind_direction = 0.0
 rain = 0.0

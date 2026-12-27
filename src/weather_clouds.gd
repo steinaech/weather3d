@@ -66,6 +66,24 @@ func apply(sky: Node, weather: WeatherPreset, storm_position: Vector2, detail: f
 	_set_parameter(&"weather_steps", steps)
 
 
+## Lights the scene from below with the sun and moonlight that `color` ground sends back up.
+## The shader follows both lights by itself. Call after apply().
+func light_from_ground(color: Color, strength: float) -> void:
+	if not is_active():
+		return
+	_set_parameter(&"weather_ground_color", color)
+	_set_parameter(&"weather_ground_bounce", strength)
+
+
+## Holds back the ambient light and reflections of the sky below `height` radians, by `amount`
+## (0 none, 1 all of it at the horizon). Call after apply().
+func block_low_sky(amount: float, height: float) -> void:
+	if not is_active():
+		return
+	_set_parameter(&"weather_skyline", amount)
+	_set_parameter(&"weather_skyline_top", sin(height))
+
+
 ## Moves the clouds with the wind for one frame.
 func advance(delta: float, wind: Vector2) -> void:
 	_drift += wind * WIND_ALOFT * delta

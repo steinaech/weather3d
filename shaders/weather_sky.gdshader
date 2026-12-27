@@ -19,6 +19,15 @@ render_mode use_debanding, use_half_res_pass;
 
 #include "weather_clouds.gdshaderinc"
 
+group_uniforms ground;
+uniform vec4 weather_ground_color: source_color = vec4(0.44, 0.47, 0.32, 1.0);
+uniform float weather_ground_bounce = 0.0;
+uniform float weather_skyline = 0.0;
+// Sine of the angle the skyline reaches up to.
+uniform float weather_skyline_top = 0.5;
+
+// How sharply the ground takes over below the horizon, as in Sky3D's render_sky().
+const float GROUND_EDGE = 100.0;
 const float SUN_BEAM = 0.95;
 const float MOON_BEAM = 0.05;
 
@@ -37,6 +46,21 @@ WeatherLight weather_light() {
 	return light;
 }
 
+// Light that falls on open, level ground and comes back up, by direction. The renderer's units:
+// a lit surface shows its colour times the light's energy times the cosine of its angle.
+vec3 ground_bounce(vec3 direction) {
+	vec3 falling = LIGHT0_COLOR * LIGHT0_ENERGY * max(LIGHT0_DIRECTION.y, 0.0)
+			+ LIGHT1_COLOR * LIGHT1_ENERGY * max(LIGHT1_DIRECTION.y, 0.0);
+	float below = clamp_to_unit((horizon_offset - direction.y - atm_level_params.z) * GROUND_EDGE);
+	return weather_ground_color.rgb * falling * weather_ground_bounce * below;
+}
+
+// Share of the sky that gets past the buildings, trees and hills around the scene, by direction.
+// Below the horizon it holds back Sky3D's flat ground colour, which ground_bounce() stands in for.
+float past_skyline(vec3 direction) {
+	return 1.0 - weather_skyline * (1.0 - smoothstep(0.0, weather_skyline_top, direction.y));
+}
+
 void sky() {
 	vec3 colour = vec3(0.0);
 	float alpha = 1.0;
@@ -45,6 +69,8 @@ void sky() {
 		if (sky_enabled && !AT_QUARTER_RES_PASS && !AT_HALF_RES_PASS) {
 			vec4 clouds = weather_render_clouds(EYEDIR, weather_light(), REFLECTION_STEPS);
 			colour = render_sky(EYEDIR, EYEDIR, LIGHT0_DIRECTION, LIGHT1_DIRECTION, clouds);
+			// Only here, so the sky and the ground past the edge of the world keep their look.
+			colour = colour * past_skyline(EYEDIR) + ground_bounce(EYEDIR);
 		}
 	} else if (AT_HALF_RES_PASS) {
 		// Nothing here may depend on the pixel, only on the direction: anything fixed to the

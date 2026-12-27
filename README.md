@@ -68,6 +68,30 @@ Sky3D's cumulus settings and debug grids do nothing meanwhile.
 The cloud shapes come from two engine-generated `NoiseTexture3D` files in `resources/`. This
 needs Sky3D 2.2 and Forward+ or Mobile; in Compatibility the sky keeps Sky3D's own clouds.
 
+## Ground bounce
+
+Sunlit ground lights walls, eaves and the undersides of things. **Ground Bounce** adds that to
+the sky's ambient light and reflections, from the sun's and moon's height, colour and strength,
+so it follows the time of day and the weather. It is worked out where the sky's lighting is
+rendered anyway, so it adds no work per pixel on screen.
+
+- **Ground Bounce** is the strength: 1 is open ground in full sun, 0 is off.
+- **Ground Color** is the average colour of the ground around the scene.
+
+It is one light for the whole scene: it does not know about shade, so keep SSAO on. SDFGI works
+out real bounce light and takes over where it reaches. Needs Detailed Clouds, and the
+Environment's ambient light to come from the sky.
+
+## Skyline
+
+Ambient light and reflections come from the whole sky, even where buildings, trees or hills would
+hide it, so without SDFGI shaded walls, roads and glass look washed out. **Skyline** holds back
+the sky near the horizon, up to **Skyline Height**, in that lighting only; the sky you see stays
+the same. It costs as little as the ground bounce. Leave it at 0 when SDFGI is on.
+
+It also holds back the sky's own flat ground colour below the horizon, so use it together with
+Ground Bounce: without that, the undersides of things go almost black.
+
 ## Lightning and thunder
 
 A preset's **Lightning** sets how often lightning strikes. How strikes look and sound is one

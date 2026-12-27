@@ -145,6 +145,41 @@ var wetness := 0.0:
 		distant_storm_distance = value
 		_place_storm()
 
+@export_group("Ground Bounce")
+## Sunlight and moonlight the ground sends back up into the scene's ambient light and
+## reflections. It follows the sun's height, colour and the weather, and costs next to nothing.
+## 1 is open ground in full sun; lower it for ground that is partly in shadow. 0 is off.
+## Needs Detailed Clouds.
+@export_range(0.0, 2.0, 0.01) var ground_bounce := 0.75:
+	set(value):
+		ground_bounce = value
+		if is_node_ready():
+			_push_world()
+## Average colour of the ground around the scene.
+@export_color_no_alpha var ground_color := Color(0.44, 0.47, 0.32):
+	set(value):
+		ground_color = value
+		if is_node_ready():
+			_push_world()
+
+@export_group("Skyline")
+## How much of the low sky's light the surroundings block. Without it, and without SDFGI, walls
+## in shade are lit by the whole sky and roads and glass reflect it, which looks washed out.
+## The sky you see does not change. Leave at 0 with SDFGI, which does this properly. Use it with
+## Ground Bounce, or the undersides of things go almost black.
+## Needs Detailed Clouds.
+@export_range(0.0, 1.0, 0.01) var skyline := 0.0:
+	set(value):
+		skyline = value
+		if is_node_ready():
+			_push_world()
+## How high up the surroundings reach. The sky fades in from the horizon to here.
+@export_range(1.0, 90.0, 0.5, "radians_as_degrees") var skyline_height := deg_to_rad(40.0):
+	set(value):
+		skyline_height = value
+		if is_node_ready():
+			_push_world()
+
 @export_group("Rain")
 ## Width of the square of rain around the camera.
 @export_range(10.0, 200.0, 1.0, "suffix:m") var rain_area := 60.0:
@@ -605,6 +640,8 @@ func _push_world() -> void:
 			dome.set(property, air.lerp(GREY_AIR, _current.sky_greyness))
 	if detailed_clouds:
 		_clouds.apply(sky, _current, _storm_position, cloud_detail, cloud_steps)
+		_clouds.light_from_ground(ground_color, ground_bounce)
+		_clouds.block_low_sky(skyline, skyline_height)
 	for wet in wet_materials:
 		if wet:
 			wet.apply(_wetness)

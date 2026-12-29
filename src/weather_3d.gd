@@ -8,8 +8,7 @@ extends Node3D
 ## and dries again.
 ##
 ## Add a Weather3D node next to your Sky3D (and Terrain3D) and point Sky Path and Terrain
-## Path at them. It adds its rain nodes as children the first time (restyle them in the
-## inspector). Pick the starting weather in Preset and list the presets the forecast may
+## Path at them. Pick the starting weather in Preset and list the presets the forecast may
 ## move between. It drives these Sky3D settings, so set them through presets rather than on
 ## the sky: cumulus and cirrus coverage, wind speed and direction (absolute), and sun energy,
 ## sun shadow opacity, cloud intensity, fog density and falloff, the glow around the sun
@@ -61,10 +60,6 @@ const DOME_PROPERTIES: Array[StringName] = [DOME_CUMULUS, DOME_CIRRUS, DOME_FOG,
 const WETTING_RAIN := 0.02
 ## Smallest change worth a signal.
 const SIGNAL_STEP := 0.01
-## A camera moving faster than this jumped; its speed is not used for leading the rain.
-const MAX_FOLLOW_SPEED := 150.0
-## Spread of drop speeds around the falling speed.
-const DROP_SPEED_VARIATION := 0.1
 const SILENT_DB := -80.0
 ## Keeps the storm on the horizon out of the forecast's random stream.
 const STORM_SEED_SALT := 7919
@@ -181,25 +176,49 @@ var wetness := 0.0:
 			_push_world()
 
 @export_group("Rain")
-## Width of the square of rain around the camera.
-@export_range(10.0, 200.0, 1.0, "suffix:m") var rain_area := 60.0:
+## Width of the falling rain. It reaches 6 m behind the camera and the rest ahead, and is
+## densest close by.
+@export_range(10.0, 200.0, 1.0, "suffix:m") var rain_area := 68.0:
 	set(value):
 		rain_area = value
 		_configure_rain()
-## Height above the camera rain starts falling from.
-@export_range(5.0, 60.0, 0.5, "suffix:m") var rain_height := 18.0:
+## Height of the falling rain, half of it above the camera and half below.
+@export_range(5.0, 50.0, 0.5, "suffix:m") var rain_height := 40.0:
 	set(value):
 		rain_height = value
 		_configure_rain()
-@export_range(1.0, 40.0, 0.5, "suffix:m/s") var drop_speed := 16.0:
+## Falling drops at the heaviest rain.
+@export_range(100, 60000, 100) var rain_drops := 38000:
 	set(value):
-		drop_speed = value
+		rain_drops = value
 		_configure_rain()
+@export_range(1.0, 40.0, 0.5, "suffix:m/s") var drop_speed := 12.0
 ## How far the wind slants falling rain: drift speed per m/s of wind.
 @export_range(0.0, 2.0, 0.01) var wind_slant := 0.5
-## Rain is dropped this many seconds ahead of a moving camera, so a fast car drives into
-## the rain instead of out of it.
-@export_range(0.0, 2.0, 0.05, "suffix:s") var lead_time := 0.5
+## How far a moving camera slants it: the share of its speed that streaks show.
+@export_range(0.0, 1.0, 0.01) var speed_slant := 0.6
+## Width of the square around the camera where drops splash, most of them close by. Keep it within
+## Rain Area.
+@export_range(5.0, 60.0, 1.0, "suffix:m") var splash_area := 60.0:
+	set(value):
+		splash_area = value
+		_configure_rain()
+## Splashes at once at the heaviest rain.
+@export_range(10, 20000, 10) var splash_count := 2600:
+	set(value):
+		splash_count = value
+		_configure_rain()
+## Render layers that stop rain, such as the ground and roofs. Keep moving things off them: the
+## rain only looks at what is around it now and then, so they would leave dry patches behind.
+@export_flags_3d_render var shelter_layers := 0xFFFFF:
+	set(value):
+		shelter_layers = value
+		_configure_rain()
+## Render priority of the rain. Raise it above glass and Sky3D's fog to draw rain over them.
+@export_range(-128, 127, 1) var rain_render_priority := 0:
+	set(value):
+		rain_render_priority = value
+		_configure_rain()
 ## Looping rain sound, played louder the harder it rains. Empty: the add-on's own.
 @export var rain_sound: AudioStream:
 	set(value):
@@ -252,11 +271,7 @@ var _time_left := 0.0
 var _wetness := 0.0
 var _random := RandomNumberGenerator.new()
 var _update_timer := 0.0
-var _follow_last := Vector3.ZERO
-var _follow_known := false
-var _rain: GPUParticles3D
-var _splashes: GPUParticles3D
-var _collision: GPUParticlesCollisionHeightField3D
+var _rain: WeatherRain
 var _sound: AudioStreamPlayer
 var _lightning: WeatherLightning
 var _clouds := WeatherClouds.new()
@@ -300,8 +315,7 @@ func _process(delta: float) -> void:
 	_advance_forecast(delta)
 	_advance_transition(delta)
 	_advance_wetness(delta)
-	_follow(delta)
-	_update_rain()
+	_update_rain(delta)
 	_advance_lightning(delta)
 	_clouds.advance(delta, _wind_toward() * _current.wind_speed)
 	_update_timer -= delta
@@ -347,7 +361,7 @@ func refresh() -> void:
 	_current.blend(_from, _target, smoothstep(0.0, 1.0, _transition))
 	_signal_changes()
 	_advance_wetness(0.0)
-	_update_rain()
+	_update_rain(0.0)
 	_push_world()
 
 
@@ -450,20 +464,12 @@ func _rain_drift() -> Vector3:
 # --- Rain ------------------------------------------------------------------------------
 
 func _build_children() -> void:
-	_rain = get_node_or_null(WeatherRainFactory.RAIN_NAME) as GPUParticles3D
 	if not _rain:
-		_rain = _adopt(WeatherRainFactory.build_rain(rain_area, rain_height, drop_speed))
-	_splashes = get_node_or_null(WeatherRainFactory.SPLASHES_NAME) as GPUParticles3D
-	if not _splashes:
-		_splashes = _adopt(WeatherRainFactory.build_splashes(_rain.amount))
-	_collision = get_node_or_null(WeatherRainFactory.COLLISION_NAME) as GPUParticlesCollisionHeightField3D
-	if not _collision:
-		_collision = _adopt(WeatherRainFactory.build_collision(rain_area, rain_height))
-	_sound = get_node_or_null(WeatherRainFactory.SOUND_NAME) as AudioStreamPlayer
+		_rain = WeatherRain.new()
+		add_child(_rain, false, INTERNAL_MODE_BACK)
 	if not _sound:
-		_sound = _adopt(WeatherRainFactory.build_sound())
-	_rain.sub_emitter = _rain.get_path_to(_splashes)
-	_rain.top_level = true
+		_sound = AudioStreamPlayer.new()
+		add_child(_sound, false, INTERNAL_MODE_BACK)
 	_sound.stream = _rain_stream()
 	if not _lightning:
 		_lightning = WeatherLightning.new()
@@ -481,43 +487,9 @@ func _lightning_settings() -> WeatherLightningSettings:
 	return lightning if lightning else load(DEFAULT_LIGHTNING) as WeatherLightningSettings
 
 
-## Adds a built child and, in the editor, saves it with the scene (as Sky3D does).
-func _adopt(child: Node) -> Node:
-	add_child(child, true)
-	if Engine.is_editor_hint() and is_inside_tree():
-		child.owner = get_tree().edited_scene_root
-	return child
-
-
 func _configure_rain() -> void:
-	if not _rain:
-		return
-	_rain.lifetime = rain_height / drop_speed
-	_rain.visibility_aabb = AABB(Vector3(-rain_area, -rain_height, -rain_area), Vector3(rain_area * 2.0, rain_height * 2.0, rain_area * 2.0))
-	var process := _rain.process_material as ParticleProcessMaterial
-	if process:
-		process.emission_box_extents = Vector3(rain_area * 0.5, process.emission_box_extents.y, rain_area * 0.5)
-		process.emission_shape_offset = Vector3(0.0, rain_height, 0.0)
-	if _collision:
-		_collision.size = Vector3(rain_area, rain_height + WeatherRainFactory.COLLISION_MARGIN * 2.0, rain_area)
-
-
-func _follow(delta: float) -> void:
-	var target := _follow_target()
-	if not target or not _rain:
-		return
-	var target_position := target.global_position
-	var velocity := Vector3.ZERO
-	if _follow_known and delta > 0.0:
-		velocity = (target_position - _follow_last) / delta
-		if velocity.length() > MAX_FOLLOW_SPEED:
-			velocity = Vector3.ZERO
-	_follow_last = target_position
-	_follow_known = true
-	var lead := Vector3(velocity.x, 0.0, velocity.z) * lead_time
-	# Start drops upwind so they land around the camera after drifting.
-	var upwind := -_rain_drift() * _rain.lifetime * 0.5
-	_rain.global_transform = Transform3D(Basis.IDENTITY, target_position + lead + upwind)
+	if _rain:
+		_rain.configure(rain_area, rain_height, rain_drops, splash_area, splash_count, shelter_layers, rain_render_priority)
 
 
 func _follow_target() -> Node3D:
@@ -530,26 +502,19 @@ func _follow_target() -> Node3D:
 	return get_viewport().get_camera_3d()
 
 
-func _update_rain() -> void:
+func _update_rain(delta: float) -> void:
 	if not _rain:
 		return
-	var rain := _current.rain
-	var raining := _is_running() and rain > 0.0
-	_rain.emitting = raining
-	_rain.amount_ratio = rain
-	var process := _rain.process_material as ParticleProcessMaterial
-	if process:
-		var velocity := Vector3.DOWN * drop_speed + _rain_drift()
-		var speed := velocity.length()
-		process.direction = velocity / speed
-		process.initial_velocity_min = speed * (1.0 - DROP_SPEED_VARIATION)
-		process.initial_velocity_max = speed * (1.0 + DROP_SPEED_VARIATION)
-	if _sound and _sound.stream:
-		_sound.volume_db = rain_volume_db + linear_to_db(rain) if raining else SILENT_DB
-		if raining and not _sound.playing:
-			_sound.play()
-		elif not raining and _sound.playing:
-			_sound.stop()
+	var rain := _current.rain if _is_running() else 0.0
+	_rain.speed_slant = speed_slant
+	_rain.advance(delta, _follow_target() if rain > 0.0 else null, rain, Vector3.DOWN * drop_speed + _rain_drift())
+	if not _sound.stream:
+		return
+	_sound.volume_db = rain_volume_db + linear_to_db(rain) if rain > 0.0 else SILENT_DB
+	if rain > 0.0 and not _sound.playing:
+		_sound.play()
+	elif rain <= 0.0 and _sound.playing:
+		_sound.stop()
 
 
 # --- World: sky, materials, terrain ----------------------------------------------------
@@ -568,7 +533,7 @@ func _refresh_running() -> void:
 	else:
 		_release_world()
 		_lightning.clear()
-	_update_rain()
+	_update_rain(0.0)
 
 
 func _sky() -> Node:

@@ -6,7 +6,8 @@ and [Terrain3D](https://github.com/TokisanGames/Terrain3D):
 - its own raymarched clouds on a Sky3D sky, from fair-weather puffs to a dark, lumpy storm
   ceiling, with sunlight, shadows, air colour, fog and wind to match;
 - a thunderstorm that can stand on the horizon while it stays dry where you are;
-- rain around the camera, with splashes and sound, that stops under roofs;
+- rain that fills the view, streaks past a moving camera, catches the light and
+  splashes where it lands, but not under roofs;
 - lightning bolts and flashes that light the clouds up from inside, with thunder that arrives
   after the time sound takes;
 - a world that gets wet in the rain and dries afterwards: materials and Terrain3D textures
@@ -23,8 +24,7 @@ so it has no compile-time dependency on either.
    or by cloning or copying it there. Then enable **Weather3D** in
    Project Settings > Plugins. Enabling it adds the `weather_wetness` and `weather_rain`
    shader globals.
-2. Add a **Weather3D** node to your scene. It adds its rain nodes as children
-   (`Rain`, `RainSplashes`, `RainCollision`, `RainSound`); save the scene to keep them.
+2. Add a **Weather3D** node to your scene.
 3. Set **Links > Sky Path** to your Sky3D node and **Terrain Path** to your Terrain3D node.
 4. Pick the starting weather in **Weather > Preset**, and list the presets the forecast may
    use in **Forecast > Forecast**.
@@ -92,6 +92,23 @@ the same. It costs as little as the ground bounce. Leave it at 0 when SDFGI is o
 It also holds back the sky's own flat ground colour below the horizon, so use it together with
 Ground Bounce: without that, the undersides of things go almost black.
 
+## Rain
+
+`WeatherRain` builds the rain at run time; nothing is saved in your scene.
+
+- Drops fall around the camera (**Rain Area**, **Rain Height**), densest close by and
+  mostly ahead: it reaches only 6 m behind. Each keeps to a box of
+  its own size and comes back in on the other side when it leaves it, so rain fills the view up, down and at any speed.
+- Streaks point the way drops move past the camera. **Speed Slant** is how much the camera's own speed
+  counts. They are lit by the scene, so they sparkle in headlights.
+- **Splash Count** splashes land within **Splash Area**, on whatever is highest there.
+- **Shelter Layers** are the render layers that stop rain. Take moving things off them, or they leave
+  dry patches where they stood when the map of roofs and ground was last drawn.
+- **Rain Render Priority** draws rain after glass and Sky3D's fog when raised above theirs.
+
+Scenes saved with an older version have `Rain`, `RainSplashes`, `RainCollision` and `RainSound` nodes
+under Weather3D. Delete them.
+
 ## Lightning and thunder
 
 A preset's **Lightning** sets how often lightning strikes. How strikes look and sound is one
@@ -131,9 +148,9 @@ Custom shaders can read `global uniform float weather_wetness;` and
 
 ## Performance
 
-The rain is one GPU particle system (about 10,000 drops over a 60 m square at full rain,
-scaled down by rain strength) plus a splash sub-emitter and a 512 × 512 collision
-heightfield that re-renders when the camera moves. Sky and material updates run every
+The rain is two GPU particle systems (38,000 drops, 2,600 splashes) and a 512 × 512 heightfield
+drawn again each time the camera has moved 8 m. On an RTX 3060 Ti at 3440 × 1440 the particles cost
+about 1 ms of graphics time. Sky and material updates run every
 **Updates > Update Interval** (0.1 s), since each sky change re-renders its lighting.
 
 The clouds are drawn at half resolution. On an RTX 3060 Ti at 3440 × 1440 they cost
